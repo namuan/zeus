@@ -114,6 +114,26 @@ import Testing
     #expect(entry.secondaryPane?.activePaneDirectory == "/active/pane")
 }
 
+@Test @MainActor func terminalStoreResplitUsesPrimaryPaneDirectoryTest() {
+    let store = TerminalStore()
+    let taskID = UUID()
+    let entry = store.entry(for: taskID)
+    entry.workingDirectory = "/primary"
+    entry.activePaneDirectory = "/primary"
+    entry.primaryPaneDirectory = "/primary"
+
+    store.splitTerminal(taskID: taskID, orientation: .horizontal)
+    let secondaryPane = entry.secondaryPane!
+    entry.focusPane(secondaryPane.paneID)
+    secondaryPane.activePaneDirectory = "/secondary"
+    entry.activePaneDirectory = "/secondary"
+
+    store.closeSplitTerminal(taskID: taskID)
+    store.splitTerminal(taskID: taskID, orientation: .horizontal)
+
+    #expect(entry.secondaryPane?.workingDirectory == "/primary")
+}
+
 @Test @MainActor func terminalStoreSplitsAndClosesTaskTerminalTest() {
     let store = TerminalStore()
     let taskID = UUID()

@@ -43,6 +43,7 @@ final class TerminalEntry: ObservableObject {
     @Published var hasActiveProcess = false
     @Published var activePaneDirectory = ""
     @Published var mouseReportingEnabled = true
+    var primaryPaneDirectory = ""
     @Published var secondaryPane: TerminalEntry?
     @Published var splitOrientation: TerminalSplitOrientation?
     @Published var focusedPaneID: UUID
@@ -104,7 +105,11 @@ final class TerminalEntry: ObservableObject {
         }
         focusedPaneID = primaryPaneClosed && paneID == self.paneID ? secondaryPane?.paneID ?? paneID : paneID
         let terminal = activeTerminal
-        activePaneDirectory = terminal.activePaneDirectory.isEmpty ? terminal.workingDirectory : terminal.activePaneDirectory
+        if terminal === self, !primaryPaneDirectory.isEmpty {
+            activePaneDirectory = primaryPaneDirectory
+        } else {
+            activePaneDirectory = terminal.activePaneDirectory.isEmpty ? terminal.workingDirectory : terminal.activePaneDirectory
+        }
     }
 
     var currentWorkingDirectory: String {
@@ -127,6 +132,7 @@ final class TerminalEntry: ObservableObject {
         terminal.sendRawCommand("cd -- \(quotedDirectory)")
         terminal.workingDirectory = directory
         terminal.activePaneDirectory = directory
+        if terminal.isPrimaryPane { primaryPaneDirectory = directory }
         if terminal !== self { activePaneDirectory = directory }
         return true
     }
@@ -300,6 +306,9 @@ private final class TerminalEntryDelegate: NSObject, LocalProcessTerminalViewDel
         Task { @MainActor [weak entry] in
             guard let entry else { return }
             entry.activePaneDirectory = directory
+            if entry.isPrimaryPane {
+                entry.primaryPaneDirectory = directory
+            }
             if let parent = entry.parentEntry, parent.focusedPaneID == entry.paneID {
                 parent.activePaneDirectory = directory
             }
@@ -379,6 +388,9 @@ final class TerminalStore: ObservableObject {
         entries[taskID]?.secondaryPane?.recordsTranscript = recordTranscript
         entries[taskID]?.taskName = name
         entries[taskID]?.workingDirectory = workingDirectory
+        if let entry = entries[taskID], entry.primaryPaneDirectory.isEmpty {
+            entry.primaryPaneDirectory = workingDirectory
+        }
         entries[taskID]?.projectDirectory = projectDirectory
         entries[taskID]?.secondaryPane?.workingDirectory = entries[taskID]?.activeTerminal.workingDirectory ?? workingDirectory
         entries[taskID]?.secondaryPane?.projectDirectory = projectDirectory
@@ -422,6 +434,7 @@ final class TerminalStore: ObservableObject {
         if root.primaryPaneClosed, let active = root.secondaryPane {
             root.workingDirectory = active.currentWorkingDirectory
             root.activePaneDirectory = active.currentWorkingDirectory
+            root.primaryPaneDirectory = active.currentWorkingDirectory
             root.terminalView.terminal.resetToInitialState()
             root.terminalView.needsDisplay = true
             root.primaryPaneClosed = false
