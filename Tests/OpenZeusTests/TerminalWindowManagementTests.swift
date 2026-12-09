@@ -114,6 +114,83 @@ import Testing
     #expect(entry.secondaryPane?.activePaneDirectory == "/active/pane")
 }
 
+@Test @MainActor func terminalStorePublishesLayoutChangesTest() {
+    let store = TerminalStore()
+    let taskID = UUID()
+    let entry = store.entry(for: taskID)
+    entry.workingDirectory = URL(fileURLWithPath: NSTemporaryDirectory()).path
+    var savedLayout: TaskTerminalLayout?
+
+    store.configureTaskTerminal(taskID: taskID, layout: nil, fallbackDirectory: entry.workingDirectory) {
+        savedLayout = $0
+    }
+    store.splitTerminal(taskID: taskID, orientation: .horizontal)
+
+    #expect(savedLayout?.splitOrientation == .horizontal)
+    #expect(savedLayout?.secondaryWorkingDirectory == entry.workingDirectory)
+
+    if let secondaryPane = entry.secondaryPane {
+        entry.focusPane(secondaryPane.paneID)
+    }
+    #expect(savedLayout?.focusedPane == .secondary)
+
+    store.closeSplitTerminal(taskID: taskID)
+
+    #expect(savedLayout?.secondaryWorkingDirectory == nil)
+    #expect(savedLayout?.splitOrientation == nil)
+    #expect(savedLayout?.focusedPane == .primary)
+}
+
+@Test @MainActor func terminalStoreRestoresSavedTaskTerminalLayoutTest() {
+    let store = TerminalStore()
+    let taskID = UUID()
+    let primaryDirectory = URL(fileURLWithPath: NSTemporaryDirectory()).path
+    let secondaryDirectory = URL(fileURLWithPath: NSTemporaryDirectory()).path
+    _ = store.entry(for: taskID)
+
+    store.restoreTaskTerminalLayout(
+        taskID: taskID,
+        layout: TaskTerminalLayout(
+            primaryWorkingDirectory: primaryDirectory,
+            secondaryWorkingDirectory: secondaryDirectory,
+            splitOrientation: .vertical,
+            focusedPane: .secondary,
+            primaryPaneClosed: false
+        ),
+        fallbackDirectory: "/missing-task-directory"
+    )
+
+    let entry = store.entry(for: taskID)
+    #expect(entry.secondaryPane != nil)
+    #expect(entry.splitOrientation == .vertical)
+    #expect(entry.workingDirectory == primaryDirectory)
+    #expect(entry.secondaryPane?.workingDirectory == secondaryDirectory)
+    #expect(entry.activeTerminal === entry.secondaryPane)
+}
+
+@Test @MainActor func terminalStoreRestoresInvalidDirectoriesToTaskDirectoryTest() {
+    let store = TerminalStore()
+    let taskID = UUID()
+    let fallbackDirectory = URL(fileURLWithPath: NSTemporaryDirectory()).path
+    _ = store.entry(for: taskID)
+
+    store.restoreTaskTerminalLayout(
+        taskID: taskID,
+        layout: TaskTerminalLayout(
+            primaryWorkingDirectory: "/path/that/does/not/exist/primary",
+            secondaryWorkingDirectory: "/path/that/does/not/exist/secondary",
+            splitOrientation: .horizontal,
+            focusedPane: .primary,
+            primaryPaneClosed: false
+        ),
+        fallbackDirectory: fallbackDirectory
+    )
+
+    let entry = store.entry(for: taskID)
+    #expect(entry.workingDirectory == fallbackDirectory)
+    #expect(entry.secondaryPane?.workingDirectory == fallbackDirectory)
+}
+
 @Test @MainActor func terminalStoreResplitUsesPrimaryPaneDirectoryTest() {
     let store = TerminalStore()
     let taskID = UUID()

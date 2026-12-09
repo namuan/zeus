@@ -190,6 +190,67 @@ import Testing
     #expect(a == b)
 }
 
+@Test func taskTerminalLayoutRoundTrip() throws {
+    let layout = TaskTerminalLayout(
+        primaryWorkingDirectory: "/primary",
+        secondaryWorkingDirectory: "/secondary",
+        splitOrientation: .vertical,
+        focusedPane: .secondary,
+        primaryPaneClosed: false
+    )
+    let state = TerminalState(
+        lastCommand: "existing state",
+        scrollOffset: 42,
+        customPrompt: nil,
+        environmentOverrides: ["KEY": "VALUE"],
+        taskTerminalLayout: layout
+    )
+
+    let decoded = try JSONDecoder().decode(TerminalState.self, from: JSONEncoder().encode(state))
+
+    #expect(decoded == state)
+}
+
+@Test func terminalStateDecodesWithoutTaskLayout() throws {
+    let data = Data(#"{"environmentOverrides":{}}"#.utf8)
+
+    let decoded = try JSONDecoder().decode(TerminalState.self, from: data)
+
+    #expect(decoded.taskTerminalLayout == nil)
+}
+
+@Test @MainActor func appDatabasePersistsTaskTerminalLayout() async throws {
+    let db = try AppDatabase(inMemory: ())
+    let project = Project(id: UUID(), name: "Terminal Layout", directoryURL: URL(fileURLWithPath: "/tmp"))
+    db.insertProject(project)
+    var task = AgentTask(
+        id: UUID(), projectID: project.id, name: "Task", command: "/bin/zsh",
+        environment: [:], workingDirectory: project.directoryURL, status: .idle
+    )
+    task.terminalState = TerminalState(
+        lastCommand: "keep me",
+        scrollOffset: 5,
+        customPrompt: nil,
+        environmentOverrides: ["KEEP": "VALUE"]
+    )
+    db.insertTask(task)
+    let layout = TaskTerminalLayout(
+        primaryWorkingDirectory: "/primary",
+        secondaryWorkingDirectory: "/secondary",
+        splitOrientation: .horizontal,
+        focusedPane: .primary,
+        primaryPaneClosed: false
+    )
+
+    try db.updateTaskTerminalLayout(taskID: task.id, layout: layout)
+    try await Task.sleep(for: .milliseconds(50))
+
+    let terminalState = db.task(id: task.id)?.terminalState
+    #expect(terminalState?.taskTerminalLayout == layout)
+    #expect(terminalState?.lastCommand == "keep me")
+    #expect(terminalState?.environmentOverrides == ["KEEP": "VALUE"])
+}
+
 @Test @MainActor func savedCommandInsertAndFetch() throws {
     let db = try AppDatabase(inMemory: ())
     let project = Project(id: UUID(), name: "Test", directoryURL: URL(fileURLWithPath: "/tmp"))

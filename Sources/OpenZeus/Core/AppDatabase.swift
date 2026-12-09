@@ -270,6 +270,21 @@ final class AppDatabase: ObservableObject {
         try? dbQueue.write { db in try task.update(db) }
     }
 
+    func updateTaskTerminalLayout(taskID: UUID, layout: TaskTerminalLayout) throws {
+        try dbQueue.write { db in
+            guard var task = try AgentTask.fetchOne(db, key: taskID.uuidString) else { return }
+            var terminalState = task.terminalState ?? TerminalState(
+                lastCommand: nil,
+                scrollOffset: nil,
+                customPrompt: nil,
+                environmentOverrides: [:]
+            )
+            terminalState.taskTerminalLayout = layout
+            task.terminalState = terminalState
+            try task.update(db)
+        }
+    }
+
     func deleteTask(id: UUID) {
         try? dbQueue.write { db in
             try db.execute(sql: "DELETE FROM tasks WHERE id = ?", arguments: [id.uuidString])

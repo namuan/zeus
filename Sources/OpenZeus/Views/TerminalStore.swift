@@ -24,11 +24,6 @@ final class RecordingLocalProcessTerminalView: LocalProcessTerminalView {
     }
 }
 
-enum TerminalSplitOrientation {
-    case horizontal
-    case vertical
-}
-
 @MainActor
 final class TerminalEntry: ObservableObject {
     let taskID: UUID
@@ -55,6 +50,7 @@ final class TerminalEntry: ObservableObject {
     var recordsTranscript = false
     var onOutput: ((Data) -> Void)?
     var onProcessTerminated: (() -> Void)?
+    var onLayoutChange: (() -> Void)?
     let config: TerminalConfig
     private let delegate: TerminalEntryDelegate
     private var pollTimer: Timer?
@@ -110,6 +106,11 @@ final class TerminalEntry: ObservableObject {
         } else {
             activePaneDirectory = terminal.activePaneDirectory.isEmpty ? terminal.workingDirectory : terminal.activePaneDirectory
         }
+        onLayoutChange?()
+    }
+
+    func notifyLayoutChanged() {
+        (parentEntry ?? self).onLayoutChange?()
     }
 
     var currentWorkingDirectory: String {
@@ -134,6 +135,7 @@ final class TerminalEntry: ObservableObject {
         terminal.activePaneDirectory = directory
         if terminal.isPrimaryPane { primaryPaneDirectory = directory }
         if terminal !== self { activePaneDirectory = directory }
+        notifyLayoutChanged()
         return true
     }
 
@@ -312,6 +314,7 @@ private final class TerminalEntryDelegate: NSObject, LocalProcessTerminalViewDel
             if let parent = entry.parentEntry, parent.focusedPaneID == entry.paneID {
                 parent.activePaneDirectory = directory
             }
+            entry.notifyLayoutChanged()
         }
     }
 
@@ -333,6 +336,9 @@ final class TerminalStore: ObservableObject {
     private var config: TerminalConfig
     private var taskMetadata: [UUID: (name: String, watchMode: WatchMode)] = [:]
     private var activePaneIDsByTask: [UUID: Set<UUID>] = [:]
+    private var taskLayoutPersistence: [UUID: (TaskTerminalLayout) -> Void] = [:]
+    private var configuredTaskLayouts: Set<UUID> = []
+    private var restoredTaskLayouts: Set<UUID> = []
     private let transcriptRecorder = TerminalTranscriptRecorder()
     private let notifier: ActivityNotifier
     nonisolated(unsafe) private var optionKeyMonitor: Any?
@@ -387,12 +393,18 @@ final class TerminalStore: ObservableObject {
         entries[taskID]?.recordsTranscript = recordTranscript
         entries[taskID]?.secondaryPane?.recordsTranscript = recordTranscript
         entries[taskID]?.taskName = name
-        entries[taskID]?.workingDirectory = workingDirectory
-        if let entry = entries[taskID], entry.primaryPaneDirectory.isEmpty {
-            entry.primaryPaneDirectory = workingDirectory
+        if restoredTaskLayouts.contains(taskID), let entry = entries[taskID], !entry.primaryPaneDirectory.isEmpty {
+            entry.workingDirectory = entry.primaryPaneDirectory
+        } else {
+            entries[taskID]?.workingDirectory = workingDirectory
+            if let entry = entries[taskID], entry.primaryPaneDirectory.isEmpty {
+                entry.primaryPaneDirectory = workingDirectory
+            }
         }
         entries[taskID]?.projectDirectory = projectDirectory
-        entries[taskID]?.secondaryPane?.workingDirectory = entries[taskID]?.activeTerminal.workingDirectory ?? workingDirectory
+        if entries[taskID]?.secondaryPane?.workingDirectory.isEmpty == true {
+            entries[taskID]?.secondaryPane?.workingDirectory = entries[taskID]?.activeTerminal.workingDirectory ?? workingDirectory
+        }
         entries[taskID]?.secondaryPane?.projectDirectory = projectDirectory
         if !projectName.isEmpty {
             entries[taskID]?.projectName = projectName
@@ -429,6 +441,46 @@ final class TerminalStore: ObservableObject {
             .store(in: &cancellables)
     }
 
+    func configureTaskTerminal(
+        taskID: UUID,
+        layout: TaskTerminalLayout?,
+        fallbackDirectory: String,
+        persistLayout: @escaping (TaskTerminalLayout) -> Void
+    ) {
+        taskLayoutPersistence[taskID] = persistLayout
+        guard let root = entries[taskID] else { return }
+        root.onLayoutChange = { [weak self] in
+            self?.persistTaskLayout(taskID: taskID)
+        }
+        guard configuredTaskLayouts.insert(taskID).inserted else { return }
+        if let layout {
+            restoredTaskLayouts.insert(taskID)
+            restoreTaskTerminalLayout(taskID: taskID, layout: layout, fallbackDirectory: fallbackDirectory)
+        }
+    }
+
+    func restoreTaskTerminalLayout(taskID: UUID, layout: TaskTerminalLayout?, fallbackDirectory: String) {
+        guard let root = entries[taskID], let layout else { return }
+        let primaryDirectory = validDirectory(layout.primaryWorkingDirectory, fallback: fallbackDirectory)
+        root.workingDirectory = primaryDirectory
+        root.primaryPaneDirectory = primaryDirectory
+        root.activePaneDirectory = primaryDirectory
+        root.primaryPaneClosed = false
+        root.secondaryPane = nil
+        root.splitOrientation = nil
+
+        if let secondaryDirectory = layout.secondaryWorkingDirectory,
+           let orientation = layout.splitOrientation {
+            let pane = makeSecondaryPane(taskID: taskID, root: root, workingDirectory: validDirectory(secondaryDirectory, fallback: fallbackDirectory))
+            root.secondaryPane = pane
+            root.splitOrientation = orientation
+            root.primaryPaneClosed = layout.primaryPaneClosed
+        }
+
+        let focusedPaneID = layout.focusedPane == .secondary && root.secondaryPane != nil ? root.secondaryPane!.paneID : root.paneID
+        root.focusPane(focusedPaneID)
+    }
+
     func splitTerminal(taskID: UUID, orientation: TerminalSplitOrientation) {
         guard let root = entries[taskID] else { return }
         if root.primaryPaneClosed, let active = root.secondaryPane {
@@ -440,23 +492,15 @@ final class TerminalStore: ObservableObject {
             root.primaryPaneClosed = false
             root.splitOrientation = orientation
             root.focusPane(active.paneID)
+            persistTaskLayout(taskID: taskID)
             return
         }
         guard root.secondaryPane == nil else { return }
         let active = root.activeTerminal
-        let pane = TerminalEntry(taskID: taskID, config: config, paneID: UUID(), isPrimaryPane: false)
-        pane.parentEntry = root
-        pane.recordsTranscript = root.recordsTranscript
-        pane.workingDirectory = active.currentWorkingDirectory
-        pane.activePaneDirectory = active.currentWorkingDirectory
-        pane.projectDirectory = active.projectDirectory
-        pane.projectName = active.projectName
-        pane.taskName = active.taskName
-        pane.onOutput = root.onOutput
-        pane.onProcessTerminated = root.onProcessTerminated
+        let pane = makeSecondaryPane(taskID: taskID, root: root, workingDirectory: active.currentWorkingDirectory)
         root.secondaryPane = pane
         root.splitOrientation = orientation
-        observeActivity(pane)
+        persistTaskLayout(taskID: taskID)
     }
 
     func closeSplitTerminal(taskID: UUID) {
@@ -469,6 +513,7 @@ final class TerminalStore: ObservableObject {
             paneIDs.remove(root.paneID)
             activePaneIDsByTask[taskID] = paneIDs
             if paneIDs.isEmpty { activeProcessTaskIDs.remove(taskID) }
+            persistTaskLayout(taskID: taskID)
             return
         }
         guard !root.primaryPaneClosed else { return }
@@ -481,6 +526,45 @@ final class TerminalStore: ObservableObject {
         paneIDs.remove(pane.paneID)
         activePaneIDsByTask[taskID] = paneIDs
         if paneIDs.isEmpty { activeProcessTaskIDs.remove(taskID) }
+        persistTaskLayout(taskID: taskID)
+    }
+
+    private func makeSecondaryPane(taskID: UUID, root: TerminalEntry, workingDirectory: String) -> TerminalEntry {
+        let pane = TerminalEntry(taskID: taskID, config: config, paneID: UUID(), isPrimaryPane: false)
+        pane.parentEntry = root
+        pane.recordsTranscript = root.recordsTranscript
+        pane.workingDirectory = workingDirectory
+        pane.activePaneDirectory = workingDirectory
+        pane.projectDirectory = root.projectDirectory
+        pane.projectName = root.projectName
+        pane.taskName = root.taskName
+        pane.onOutput = root.onOutput
+        pane.onProcessTerminated = root.onProcessTerminated
+        observeActivity(pane)
+        return pane
+    }
+
+    private func validDirectory(_ directory: String, fallback: String) -> String {
+        let path = URL(string: directory).flatMap { $0.isFileURL ? $0.path : nil } ?? directory
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return fallback
+        }
+        return path
+    }
+
+    private func persistTaskLayout(taskID: UUID) {
+        guard let root = entries[taskID], let persist = taskLayoutPersistence[taskID] else { return }
+        restoredTaskLayouts.insert(taskID)
+        let secondaryPane = root.secondaryPane
+        let focusedPane: TaskTerminalPane = secondaryPane != nil && (root.primaryPaneClosed || root.focusedPaneID == secondaryPane?.paneID) ? .secondary : .primary
+        persist(TaskTerminalLayout(
+            primaryWorkingDirectory: root.primaryPaneDirectory.isEmpty ? root.workingDirectory : root.primaryPaneDirectory,
+            secondaryWorkingDirectory: secondaryPane?.currentWorkingDirectory,
+            splitOrientation: root.splitOrientation,
+            focusedPane: focusedPane,
+            primaryPaneClosed: root.primaryPaneClosed
+        ))
     }
 
     func gitService(for workingDirectory: String, config: GitConfig) -> GitService {
@@ -545,6 +629,7 @@ final class TerminalStore: ObservableObject {
     }
 
     func terminateTerminal(for taskID: UUID) {
+        persistTaskLayout(taskID: taskID)
         if let entry = entries[taskID] {
             entry.secondaryPane?.recordsTranscript = false
             entry.secondaryPane?.terminalView.terminate()
@@ -556,6 +641,9 @@ final class TerminalStore: ObservableObject {
         activeProcessTaskIDs.remove(taskID)
         attentionTaskIDs.remove(taskID)
         taskMetadata.removeValue(forKey: taskID)
+        taskLayoutPersistence.removeValue(forKey: taskID)
+        configuredTaskLayouts.remove(taskID)
+        restoredTaskLayouts.remove(taskID)
     }
 
     func clearAttention(taskID: UUID) {

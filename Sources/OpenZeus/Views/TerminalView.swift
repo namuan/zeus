@@ -7,6 +7,7 @@ struct TerminalPane: View {
     let projectDirectory: String
     let projectName: String
     @EnvironmentObject var terminalStore: TerminalStore
+    @EnvironmentObject var appDatabase: AppDatabase
 
     var body: some View {
         logDebug("TerminalPane: rendering for task \(task.name) (\(task.id.uuidString))")
@@ -18,6 +19,7 @@ struct TerminalPane: View {
             navigationTitle: task.name,
             projectName: projectName,
             task: task,
+            taskTerminalLayout: task.terminalState?.taskTerminalLayout,
             entry: terminalStore.entry(for: task.id, recordTranscript: true)
         )
         .onAppear {
@@ -79,13 +81,18 @@ private struct TerminalPaneContent: View {
     let navigationTitle: String
     let projectName: String
     let task: AgentTask?
+    let taskTerminalLayout: TaskTerminalLayout?
     @ObservedObject var entry: TerminalEntry
+    @EnvironmentObject private var terminalStore: TerminalStore
+    @EnvironmentObject private var appDatabase: AppDatabase
+    @State private var taskTerminalLayoutReady: Bool
     @State private var terminalVisible: Bool
     @State private var activeWorkingDirectory: String
     @Environment(\.appConfig) private var appConfig
 
     init(sessionID: UUID, projectID: UUID, command: String, workingDirectory: String,
-         navigationTitle: String, projectName: String, task: AgentTask?, entry: TerminalEntry, autoStart: Bool = true) {
+         navigationTitle: String, projectName: String, task: AgentTask?, taskTerminalLayout: TaskTerminalLayout? = nil,
+         entry: TerminalEntry, autoStart: Bool = true) {
         self.sessionID = sessionID
         self.projectID = projectID
         self.command = command
@@ -93,7 +100,9 @@ private struct TerminalPaneContent: View {
         self.navigationTitle = navigationTitle
         self.projectName = projectName
         self.task = task
+        self.taskTerminalLayout = taskTerminalLayout
         self._entry = ObservedObject(wrappedValue: entry)
+        self._taskTerminalLayoutReady = State(initialValue: task == nil)
         self._terminalVisible = State(initialValue: autoStart)
         self._activeWorkingDirectory = State(initialValue: workingDirectory)
     }
@@ -112,7 +121,7 @@ private struct TerminalPaneContent: View {
             Divider()
             AppLauncherBar(entry: entry, projectID: projectID, workingDirectory: activeWorkingDirectory)
             Divider()
-            if terminalVisible {
+            if terminalVisible && taskTerminalLayoutReady {
                 terminalContent
             } else {
                 Color.clear
@@ -120,6 +129,24 @@ private struct TerminalPaneContent: View {
             }
         }
         .navigationTitle(navigationTitle)
+        .task(id: sessionID) {
+            guard task != nil else {
+                taskTerminalLayoutReady = true
+                return
+            }
+            terminalStore.configureTaskTerminal(
+                taskID: sessionID,
+                layout: taskTerminalLayout,
+                fallbackDirectory: workingDirectory
+            ) { layout in
+                do {
+                    try appDatabase.updateTaskTerminalLayout(taskID: sessionID, layout: layout)
+                } catch {
+                    logError("Unable to persist terminal layout for task \(sessionID): \(error)")
+                }
+            }
+            taskTerminalLayoutReady = true
+        }
         .onChange(of: entry.activePaneDirectory) { _, directory in
             if !directory.isEmpty {
                 activeWorkingDirectory = directory
@@ -1470,7 +1497,8 @@ private struct TerminalRepresentable: NSViewRepresentable {
 
         logInfo("TerminalRepresentable.updateNSView: marking entry as running")
         entry.isRunning = true
-        if entry.isPrimaryPane {
+        let rootEntry = entry.parentEntry ?? entry
+        if rootEntry.focusedPaneID == entry.paneID {
             Task { @MainActor in
                 terminalView.window?.makeFirstResponder(terminalView)
             }
