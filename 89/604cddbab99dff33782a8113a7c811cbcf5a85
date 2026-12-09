@@ -1,0 +1,1 @@
+Preserve primary pane directory when closing a split pane; add regression coverage for splitting again.
