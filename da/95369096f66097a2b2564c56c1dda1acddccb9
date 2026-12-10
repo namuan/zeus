@@ -1,0 +1,1 @@
+Explicitly size terminal panes to available geometry so a remaining pane fills the terminal area.
