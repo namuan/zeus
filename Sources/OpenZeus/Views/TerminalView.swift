@@ -157,27 +157,36 @@ private struct TerminalPaneContent: View {
         }
     }
 
-    @ViewBuilder
     private var terminalContent: some View {
-        if entry.primaryPaneClosed, let secondaryPane = entry.secondaryPane {
-            terminalView(for: secondaryPane)
-        } else if let secondaryPane = entry.secondaryPane, let orientation = entry.splitOrientation {
-            switch orientation {
-            case .horizontal:
-                HStack(spacing: 1) {
-                    terminalView(for: entry)
-                    Divider()
-                    terminalView(for: secondaryPane)
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = geometry.size.height
+            if entry.primaryPaneClosed, let secondaryPane = entry.secondaryPane {
+                terminalView(for: secondaryPane)
+                    .frame(width: width, height: height)
+            } else if let secondaryPane = entry.secondaryPane, let orientation = entry.splitOrientation {
+                switch orientation {
+                case .horizontal:
+                    HStack(spacing: 0) {
+                        terminalView(for: entry)
+                            .frame(width: max(0, (width - 1) / 2), height: height)
+                        Divider().frame(width: 1)
+                        terminalView(for: secondaryPane)
+                            .frame(width: max(0, (width - 1) / 2), height: height)
+                    }
+                case .vertical:
+                    VStack(spacing: 0) {
+                        terminalView(for: entry)
+                            .frame(width: width, height: max(0, (height - 1) / 2))
+                        Divider().frame(height: 1)
+                        terminalView(for: secondaryPane)
+                            .frame(width: width, height: max(0, (height - 1) / 2))
+                    }
                 }
-            case .vertical:
-                VStack(spacing: 1) {
-                    terminalView(for: entry)
-                    Divider()
-                    terminalView(for: secondaryPane)
-                }
+            } else {
+                terminalView(for: entry)
+                    .frame(width: width, height: height)
             }
-        } else {
-            terminalView(for: entry)
         }
     }
 
